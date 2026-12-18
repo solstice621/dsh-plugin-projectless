@@ -203,6 +203,13 @@ async function newPage(url, firstUse = false) {
   return context
 }
 
+async function checkWorkspacePicker() {
+  await page.locator('[data-projectless-workspace-chip]').waitFor({ state: 'hidden' })
+  await page.getByRole('button', { name: '选择工作区', exact: true }).waitFor()
+  assert.equal(await page.getByRole('button', { name: '不在项目中工作', exact: true }).count(), 0,
+    'The workspace selector must not have a separate No workspace button beside it')
+}
+
 async function noWorkspace(via = 'menu', root = chats) {
   const registryBefore = await readFile(join(home, 'storages', 'workspace.json'), 'utf8')
   const refreshesBefore = browserRequests.filter(path => path === '/api/session/list').length
@@ -210,7 +217,7 @@ async function noWorkspace(via = 'menu', root = chats) {
   const [response] = await Promise.all([
     page.waitForResponse(response => new URL(response.url()).pathname === '/api/projectless-chat/create', { timeout: 20_000 }),
     page.getByRole(via === 'menu' ? 'menuitem' : 'button', { name: {
-      menu: '不在项目中工作', direct: '不在项目中工作', retry: '重试', shortcut: '新建无项目会话',
+      menu: '不在项目中工作', retry: '重试', shortcut: '新建无项目会话',
     }[via], exact: true }).click({ timeout: 20_000 }),
   ])
   assert.equal(response.status(), 200)
@@ -293,6 +300,7 @@ try {
   const workspaceFile = join(home, 'storages', 'workspace.json')
   await page.locator('[data-composer-input][contenteditable="true"]').waitFor({ timeout: 20_000 })
   const workspaceBefore = await readFile(workspaceFile, 'utf8')
+  await checkWorkspacePicker()
   await page.screenshot({ path: join(results, 'startup.png'), fullPage: true })
   console.log('Checking the original Workspace menu, draft transfer, re-selection, and switching back…')
   const draft = 'unsent projectless draft'
@@ -342,7 +350,7 @@ try {
   await page.locator('[data-projectless-conversation]').waitFor({ state: 'hidden' })
   assert.equal(await page.locator('[data-composer-input][contenteditable="true"]').innerText(), draft, 'Native Workspace switching must preserve the text draft')
   console.log('Checking distinct directories, RPC replay, and ordinary chat…')
-  const first = await noWorkspace('direct')
+  const first = await noWorkspace()
   requestCwds.set(first.chat.cwd, false)
   await prompt(first.chat.sessionId, 'projectless-smoke-one', 'Projectless reply one')
   const replay = await page.evaluate(async original => {
@@ -445,7 +453,7 @@ try {
   assert.notEqual(fourth.chat.cwd, third.chat.cwd)
   assert.ok(existsSync(join(second.chat.cwd, 'outputs', 'smoke.txt')))
   await page.getByRole('button', { name: '新建会话', exact: true }).first().click()
-  await page.locator('[data-projectless-direct]').waitFor()
+  await checkWorkspacePicker()
   assert.deepEqual(browserErrors, [])
   await restoredContext.close()
   await stopHarness()
@@ -478,14 +486,14 @@ try {
     await row.waitFor({ state: 'hidden' })
   }
   await newSession.click()
-  await page.locator('[data-projectless-direct]').waitFor()
+  await checkWorkspacePicker()
   await page.getByRole('button', { name: '选择工作区', exact: true }).click()
   const emptyMenu = page.getByRole('menu')
   await emptyMenu.getByRole('menuitem', { name: '不在项目中工作' }).waitFor()
   assert.deepEqual(await emptyMenu.getByRole('menuitem').allTextContents(), ['添加工作区…', '不在项目中工作'])
   await page.screenshot({ path: join(results, 'empty-workspaces.png'), fullPage: true })
   await page.keyboard.press('Escape')
-  const fifth = await noWorkspace('direct', flat)
+  const fifth = await noWorkspace('menu', flat)
   assert.match(fifth.chat.cwd.slice(flat.length), /^\/\d{4}-\d{2}-\d{2}\/chat-[^/]+$/u)
   assert.deepEqual(browserErrors, [])
   assert.deepEqual(browserConsoleErrors, [])
@@ -499,7 +507,7 @@ try {
       'Add workspace browser dialog cancel and directory adoption', 'no folder picker for No workspace', 'distinct persistent cwd',
       'authenticated RPC replay', 'ordinary prompt and streaming response', 'unchanged Workspace registry',
       'saved Session cwd', 'browser reload', 'Host restart and cold Session restoration', 'relative file write in restored cwd',
-      'allocated cwd in model context', 'one-click blank-chat choice', 'native staged plugin settings',
+      'allocated cwd in model context', 'no duplicate button beside the workspace picker', 'native staged plugin settings',
       'live root, prefix and flat layout', 'opt-in shortcut creates fresh chats', 'unchanged native new session',
       'saved settings after restart', 'reset to default layout', 'empty workspace list and no selected session'],
     chats: [first.chat, second.chat].map(chat => ({ ...chat, cwd: sanitize(chat.cwd),

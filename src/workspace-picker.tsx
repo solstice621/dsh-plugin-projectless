@@ -1,4 +1,4 @@
-/** A direct blank-chat choice beside the native chip, including before any Workspace exists. */
+/** Offer No workspace inside the picker, even when there are no registered Workspaces. */
 import * as React from 'react'
 import { Button, IconFolderCloseRegular, IconPlusOutlineRegular, Menu, Modal, Tooltip,
   type MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives/client'
@@ -73,15 +73,7 @@ export function ProjectlessWorkspacePicker(props: PickerProps) {
       if (alive.current) { setPicking(false); setBrowsing(false) }
     }
   }
-  const chooseNone = () => {
-    props.onClose()
-    if (!noneSelected && !busy) props.start()
-  }
   return <>
-    {!noneSelected && <Button size="sm" disabled={busy} onClick={chooseNone} data-projectless-direct=""
-      title={t('none')} aria-label={t('none')} style={{ minWidth: 0, padding: '0 8px', fontSize: 13 }}>
-      <span style={{ overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' }}>{creating ? t('busy') : t('none')}</span>
-    </Button>}
     <Menu open={props.open} anchor={null} portal anchorRef={props.anchorRef} maxVisibleRows={6}
       items={choices.length ? items : actions} footer={choices.length ? actions : undefined}
       selectedId={noneSelected ? NONE : props.selectedId} onClose={props.onClose}
@@ -90,8 +82,10 @@ export function ProjectlessWorkspacePicker(props: PickerProps) {
       onSelect={id => {
         if (busy) return
         const action = menuAction(id, snapshot.items)
-        if (action?.kind === 'none') chooseNone()
-        else if (action?.kind === 'add' && browser) { props.onClose(); setBrowsing(true) }
+        if (action?.kind === 'none') {
+          props.onClose()
+          if (!noneSelected) props.start()
+        } else if (action?.kind === 'add' && browser) { props.onClose(); setBrowsing(true) }
         else if (action?.kind === 'workspace') props.onPick(action.id)
       }} />
     {browser && props.renderFactorySlot('directory.browser', {
