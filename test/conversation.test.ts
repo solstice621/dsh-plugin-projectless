@@ -1,95 +1,64 @@
-/** Verify blank-chat eligibility and renderer lifetime across rapid navigation. */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import type { SessionListState, SessionSummary } from '@deepseek-ai/dsh-api-session-controller/client'
-import type { WorkspaceSnapshot } from '@deepseek-ai/dsh-api-workspace-controller/client'
+import { createElement as h, type ReactElement } from 'react'
+import type { SessionSummary } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/types'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
-import { needsProjectlessComposer, ProjectlessPresentation } from '../src/presentation.ts'
+import { projectlessSession } from '../src/presentation.ts'
+import { adaptHero } from '../src/conversation.ts'
 
 const id = 'projectless-fixture' as SessionId
+const session = { id, blank: true, cwd: '/fixture/chat', retainedBy: { mainView: 1 } }
+const ready = { phase: 'ready', items: [] } as const
 
-function row(changes: Partial<SessionSummary> = {}): SessionSummary {
-  return { id, displayTitle: 'Fixture', cwd: '/fixture/chat', blank: true,
-    retainedBy: { mainView: 1 }, running: false, updatedAt: 0, ...changes }
-}
-
-function sessionState(session: SessionSummary): SessionListState {
-  return { ids: [id], byId: { [id]: session }, phase: 'ready', projectionsBySession: {} }
-}
-
-function workspaceState(changes: Partial<WorkspaceSnapshot> = {}): WorkspaceSnapshot {
-  return { items: [], archivedSessionIds: [], pinnedSessionIds: [], state: 'idle',
-    phase: 'ready', error: null, ...changes }
-}
-
-function observable<T>(initial: T) {
-  let state = initial
-  const listeners = new Set<() => void>()
-  return {
-    getSnapshot: () => state,
-    subscribe: (listener: () => void) => {
-      listeners.add(listener)
-      return () => { listeners.delete(listener) }
-    },
-    set: (next: T) => { state = next; for (const listener of Array.from(listeners)) listener() },
-    subscribers: () => listeners.size,
-  }
-}
-
-test('only a selected ordinary blank chat outside a ready Workspace registry gets the editable renderer', () => {
-  const blank = sessionState(row())
-  assert.equal(needsProjectlessComposer(blank, workspaceState()), true)
-  assert.equal(needsProjectlessComposer(blank, workspaceState({ phase: 'pending' })), false)
-  const workspace: WorkspaceView = { workspaceId: 'fixture-workspace' as WorkspaceId,
-    path: '/fixture/project', title: 'Project', sessionIds: [id], createdAt: '', updatedAt: '' }
-  assert.equal(needsProjectlessComposer(blank, workspaceState({ items: [workspace] })), false)
-  for (const changes of [{ blank: false }, { origin: 'subagent' as const }, { retainedBy: {} },
-    { cwd: undefined }, { cwd: '' }]) {
-    assert.equal(needsProjectlessComposer(sessionState(row(changes)), workspaceState()), false)
-  }
-  assert.equal(needsProjectlessComposer({ byId: {} }, workspaceState()), false)
+test('only a selected ordinary blank session outside a ready workspace registry qualifies', () => {
+  assert.equal(projectlessSession(session, ready), id)
+  assert.equal(projectlessSession(undefined, ready), undefined)
+  assert.equal(projectlessSession(session, { phase: 'pending', items: [] }), undefined)
+  const project = { sessionIds: [id] } as WorkspaceView
+  assert.equal(projectlessSession(session, { ...ready, items: [project] }), undefined)
+  const exclusions: Partial<SessionSummary>[] = [{ blank: false }, { origin: 'subagent' },
+    { retainedBy: {} }, { cwd: undefined }, { cwd: '' }]
+  for (const changes of exclusions) assert.equal(projectlessSession({ ...session, ...changes }, ready), undefined)
 })
 
-test('rapid navigation waits for asynchronous slot removal before registering again, and unload releases observers', async () => {
-  const sessions = observable(sessionState(row()))
-  const workspaces = observable(workspaceState())
-  const cleanupStarted = Promise.withResolvers<void>()
-  const cleanupGate = Promise.withResolvers<void>()
-  const errors: unknown[] = []
-  let active = false
-  let enabled = 0
-  let removed = 0
-  const presentation = new ProjectlessPresentation(sessions, workspaces, () => {
-    assert.equal(active, false, 'The previous priority must be removed before registering another renderer')
-    active = true
-    enabled++
-    return async () => {
-      cleanupStarted.resolve()
-      await cleanupGate.promise
-      active = false
-      removed++
-    }
-  }, error => { errors.push(error) })
-  await presentation.sync()
-  assert.equal(enabled, 1)
-  sessions.set(sessionState(row({ blank: false })))
-  await cleanupStarted.promise
-  sessions.set(sessionState(row()))
-  const returned = presentation.sync()
-  await Promise.resolve()
-  assert.equal(enabled, 1)
-  cleanupGate.resolve()
-  await returned
-  assert.equal(enabled, 2)
-  await Promise.all([presentation.dispose(), presentation.dispose()])
-  assert.equal(removed, 2)
-  assert.equal(active, false)
-  assert.equal(sessions.subscribers(), 0)
-  assert.equal(workspaces.subscribers(), 0)
-  sessions.set(sessionState(row()))
-  await presentation.sync()
-  assert.equal(enabled, 2)
-  assert.deepEqual(errors, [])
+const input = { variant: 'hero', occurrence: 'main', disabled: true,
+  onRequestWorkspace: () => {}, workspacePickerOpen: true, placeholder: 'Choose workspace' }
+const chip = h('chip', { buttonRef: { current: null }, label: undefined, menuOpen: false, onClick: () => {} })
+const bar = (ownerProps = input) => h('outlet', { slotKey: 'conversation.composer.bar', ownerProps })
+function chain(...elements: ReactElement[]) {
+  return h('outlet', { slotKey: 'conversation.composer', ownerProps: { sessionId: id },
+    opts: { overlay: true, fallback: h('div', null, ...elements) } })
+}
+
+test('the native hero keeps its controls, keys and overlay, with only the workspace lock removed', () => {
+  const original = chain(chip, bar())
+  const result = adaptHero(original, id, 'No workspace', 'Start typing') as typeof original
+  assert.equal(result.props.opts.overlay, true)
+  const [label, editor] = result.props.opts.fallback.props.children as [typeof chip, ReturnType<typeof bar>]
+  assert.equal(label.props.label, 'No workspace')
+  assert.equal(label.props.buttonRef, chip.props.buttonRef)
+  assert.equal(label.props.onClick, chip.props.onClick)
+  assert.deepEqual(editor.props.ownerProps, { variant: 'hero', occurrence: 'main', placeholder: 'Start typing' })
+  assert.equal(input.disabled, true)
+  assert.equal(chip.props.label, undefined)
+})
+
+test('a model block stays in effect and carries its own localized explanation', () => {
+  const block = { reason: 'Select a model' }
+  const original = chain(chip, bar())
+  const result = adaptHero(original, id, 'No workspace', 'Start typing', block) as typeof original
+  const editor = (result.props.opts.fallback.props.children as ReturnType<typeof bar>[])[1]
+  assert.deepEqual(editor.props.ownerProps, { variant: 'hero', occurrence: 'main', blocked: block, placeholder: block.reason })
+})
+
+test('a stale session, changed host layout, other disabled state or embedded chat passes through untouched', () => {
+  const original = chain(chip, bar())
+  assert.equal(adaptHero(original, 'next' as SessionId, 'None', 'Start'), original)
+  for (const body of [chain(chip), chain(bar()), chain(chip, chip, bar()), chain(chip, bar(), bar()),
+    chain(chip, bar({ ...input, occurrence: 'embedded' })), chain(chip, bar({ ...input, variant: 'composer' })),
+    chain(chip, bar({ ...input, disabled: false })), chain(chip, bar({ ...input, onRequestWorkspace: undefined }))]) {
+    const frame = h('div', null, body)
+    assert.equal(adaptHero(frame, id, 'None', 'Start'), frame)
+  }
 })

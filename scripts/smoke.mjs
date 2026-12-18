@@ -244,8 +244,23 @@ async function checkLayout(reference, label) {
   }
 }
 
+function noWorkspaceChip() {
+  return page.getByRole('button', { name: '选择工作区', exact: true }).filter({ hasText: '不在项目中工作' })
+}
+
+async function checkHero() {
+  const body = page.locator('[data-conversation-content][data-content-phase="hero"]')
+  await body.locator('[data-composer-input][contenteditable="true"]').waitFor()
+  assert.equal(await body.locator('[data-composer-input]').count(), 1)
+  assert.equal(await body.locator('[data-slot="conversation.composer.dock"]').count(), 0, 'Blank sessions must not mount the active-chat dock')
+  assert.equal(await body.locator('[data-slot="conversation.hero.workspace"]').count(), 1)
+  const placeholder = await body.locator('[data-composer-input]').getAttribute('aria-label')
+  assert.match(placeholder, /描述你想要构建的内容/)
+  return placeholder
+}
+
 async function checkWorkspacePicker() {
-  await page.locator('[data-projectless-workspace-chip]').waitFor({ state: 'hidden' })
+  await noWorkspaceChip().waitFor({ state: 'hidden' })
   await page.getByRole('button', { name: '选择工作区', exact: true }).waitFor()
   assert.equal(await page.getByRole('button', { name: '不在项目中工作', exact: true }).count(), 0,
     'The workspace selector must not have a separate No workspace button beside it')
@@ -269,7 +284,8 @@ async function noWorkspace(via = 'menu', root = chats) {
   assert.ok(existsSync(chat.workDirectory) && existsSync(chat.outputDirectory))
   await page.locator('[data-conversation-session="' + chat.sessionId + '"] [data-composer-input][contenteditable="true"]').waitFor({ timeout: 20_000 })
   assert.equal(await page.getByRole('dialog').count(), 0, 'No workspace must open without a folder picker')
-  assert.equal(await page.locator('[data-projectless-workspace-chip]').innerText(), '不在项目中工作')
+  await noWorkspaceChip().waitFor()
+  await checkHero()
   assert.equal(await readFile(join(home, 'storages', 'workspace.json'), 'utf8'), registryBefore, 'Choosing No workspace must leave the complete Workspace registry unchanged')
   assert.equal(browserRequests.filter(path => path === '/api/session/list').length, refreshesBefore, 'Normal selection must use the live announcement instead of reloading all session history')
   return { chat, request: response.request().postDataJSON() }
@@ -342,6 +358,7 @@ try {
   await page.locator('[data-composer-input][contenteditable="true"]').waitFor({ timeout: 20_000 })
   const workspaceBefore = await readFile(workspaceFile, 'utf8')
   await checkWorkspacePicker()
+  await checkHero()
   const adaptiveLayout = await measureBlankLayout()
   await page.screenshot({ path: join(results, 'startup.png'), fullPage: true })
   console.log('Checking the original Workspace menu, draft transfer, re-selection, and switching back…')
@@ -374,7 +391,7 @@ try {
   const openingScratch = noWorkspace('retry')
   await createEntered.promise
   await page.getByRole('menu').waitFor({ state: 'hidden', timeout: 1000 })
-  assert.equal(await page.locator('[data-projectless-workspace-chip]').count(), 0, 'Closing the menu must not pretend the pending creation succeeded')
+  assert.equal(await noWorkspaceChip().count(), 0, 'Closing the menu must not pretend the pending creation succeeded')
   createGate.resolve()
   const scratch = await openingScratch
   await page.unroute('**/api/projectless-chat/create', holdCreation)
@@ -390,12 +407,14 @@ try {
   assert.equal(browserRequests.filter(path => path === '/api/projectless-chat/create').length, requestCount, 'Re-selecting No workspace must not allocate another Session')
   await page.getByRole('button', { name: '选择工作区', exact: true }).click()
   await page.getByRole('menuitem', { name: projectName, exact: true }).click()
-  await page.locator('[data-projectless-conversation]').waitFor({ state: 'hidden' })
+  await noWorkspaceChip().waitFor({ state: 'hidden' })
+  await checkHero()
   assert.equal(await page.locator('[data-composer-input][contenteditable="true"]').innerText(), draft, 'Native Workspace switching must preserve the text draft')
   console.log('Checking distinct directories, RPC replay, and ordinary chat…')
   const first = await noWorkspace()
   requestCwds.set(first.chat.cwd, false)
   await prompt(first.chat.sessionId, 'projectless-smoke-one', 'Projectless reply one')
+  await page.locator('[data-content-phase="active"] [data-slot="conversation.composer.dock"]').waitFor({ state: 'attached', timeout: 5000 })
   const sentCard = await page.locator('[data-composer-card]').boundingBox()
   assert.ok(Math.abs(sentCard.width - adaptiveLayout.at(-1).width) <= 1, 'Sending the first message must retain the composer width')
   const replay = await page.evaluate(async original => {
@@ -548,7 +567,7 @@ try {
   await writeFile(join(results, 'smoke.json'), JSON.stringify({
     harnessVersion, plugin: pkg.name + '@' + pkg.version, passed: true,
     artifact: { filename: artifactFilename, sha256: artifactSha256 },
-    checks: ['tarball installation', 'No workspace in original Workspace menu', 'no Free chat sidebar',
+    checks: ['native blank editor and placeholder', 'active dock only after first message', 'tarball installation', 'No workspace in original Workspace menu', 'no Free chat sidebar',
       'No workspace below Add workspace', 'menu dismisses while creation is pending', 'closed-menu creation failure and retry', 'no full history refresh on normal selection',
       'text draft transfer and native Workspace switching', 'keyboard re-selection without allocation',
       'Add workspace browser dialog cancel and directory adoption', 'no folder picker for No workspace', 'distinct persistent cwd',

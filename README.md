@@ -6,16 +6,16 @@
 
 ## 安装与版本
 
-插件 **0.3.2** 适用于 DSH `>=0.3.0-rc.2 <0.4.0-0`。已在 **0.3.0-rc.2** 和 **0.3.0-rc.4** 的 Web 环境验证。仍使用 DSH 0.2.x 的用户请保留兼容的插件 **0.2.4**。
+插件 **0.3.3** 适用于 DSH `>=0.3.0-rc.2 <0.4.0-0`。已在 **0.3.0-rc.2** 和 **0.3.0-rc.4** 的 Web 环境验证。仍使用 DSH 0.2.x 的用户请保留兼容的插件 **0.2.4**。
 
 1. 从 [GitHub Releases](https://github.com/solstice621/dsh-plugin-projectless/releases) 选择匹配版本的安装包，或按下方步骤自行构建。
-2. 打开 Harness 的 **插件 → 添加插件 → 安装第三方插件**，填入 `dsh-plugin-projectless-0.3.2.tgz` 的绝对路径，安装后启用。
+2. 打开 Harness 的 **插件 → 添加插件 → 安装第三方插件**，填入 `dsh-plugin-projectless-0.3.3.tgz` 的绝对路径，安装后启用。
 3. 在新会话里点击当前项目名称或 **选择工作区**，再选择 **不在项目中工作**。切回项目时，在同一菜单中选择已有工作区或点击 **添加工作区…**。目录选择沿用 Harness 提供的系统选择器或网页目录浏览器。
 
 Web 用户也可以用命令行安装，然后启动对应的 profile。
 
 ```sh
-dsh plugin --profile web add /absolute/path/dsh-plugin-projectless-0.3.2.tgz
+dsh plugin --profile web add /absolute/path/dsh-plugin-projectless-0.3.3.tgz
 dsh web
 ```
 
@@ -75,6 +75,8 @@ npm run test:smoke
 
 集成测试默认使用 macOS 已安装的 DeepSeek Harness 内置 CLI 和 Google Chrome。其他环境可用 `DSH_SMOKE_BIN`、`DSH_SMOKE_CHROME` 指定可执行文件。测试会安装刚打包的插件，使用临时 profile 和本地模拟模型，覆盖工作区为空时的入口、草稿切换、目录选择、设置保存与重置、快捷按钮、请求重试、流式回复和重启后相对路径写文件。结果位于 `test-results/<DSH 版本>/smoke.json`。
 
-插件通过 `conversation.hero.workspace` 扩展工作区菜单，使用 `directory.browser` 选择目录。设置页使用 `plugins.bundle.config` 和 `configForms`。侧栏的 `sidebar.session.action` 保留宿主提供的原生按钮。创建会话使用公开 Session Controller 和 Connection Fetch route，空白页复用 Conversation Factory，发出消息后回到原生会话页面。
+插件通过 `conversation.hero.workspace` 扩展工作区菜单，使用 `directory.browser` 选择目录。设置页使用 `plugins.bundle.config` 和 `configForms`。侧栏的 `sidebar.session.action` 保留宿主提供的原生按钮。创建会话使用公开 Session Controller 和 Connection Fetch route，空白页通过 `conversation.hero.frame` 复用原生会话页面。已有独立工作目录的无项目会话会显示「不在项目中工作」，可直接输入。模型不可用时仍会显示原生限制。额度等底部信息与项目内会话一样，在开始对话后由相应插件显示。
+
+DSH 0.3 没有单独提供无项目标签和输入开关。插件依赖空白页内工作区按钮和输入框的 React 属性。若宿主更新后无法同时识别这两处，插件保留宿主原有的工作区选择提示。
 
 [插件源码](https://github.com/solstice621/dsh-plugin-projectless) · [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) · MIT 许可

@@ -9,8 +9,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { ProjectlessController } from './controller.ts'
-import { ProjectlessConversationPanel } from './conversation.ts'
-import { ProjectlessPresentation } from './presentation.ts'
+import { ProjectlessFrame } from './conversation.ts'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type { ChatOptions } from './options.ts'
 import { createSettings, ProjectlessSettings } from './settings.tsx'
@@ -47,20 +46,16 @@ export const inject = ['connection', 'slots', 'locale', 'sessions', 'workspaces'
  */
 export function apply(ctx: Context): void {
   ctx.effect(() => ctx.locale.register(NS, { en, zh }), 'projectless: dictionaries')
-  let presentation: ProjectlessPresentation | undefined
   let sourceId: SessionId | undefined
   let initialDraft: string | undefined
   const current = () => Object.values(ctx.sessions.list.getSnapshot().byId).find(row => (row.retainedBy.mainView ?? 0) > 0)
-  const report = (error: unknown) => { console.error('projectless: Conversation renderer failed', error) }
-  ctx.slots.inject('main.conversation', () => {
-    const currentPresentation = new ProjectlessPresentation(ctx.sessions.list, ctx.workspaces.list,
-      () => ctx.slots.register({ name: 'main.conversation', priority: -100, locale: NS }, ProjectlessConversationPanel), report)
-    presentation = currentPresentation
-    return () => {
-      if (presentation === currentPresentation) presentation = undefined
-      void currentPresentation.dispose().catch(report)
-    }
-  })
+  ctx.slots.inject('conversation.hero.frame', () => ctx.slots.register({
+    name: 'conversation.hero.frame', id: NS, locale: NS, order: 100,
+    inject: () => ({
+      blocks: ctx.conversation.blocks,
+      heroPlaceholder: () => ctx.locale.bind('conversation')('placeholder.hero'),
+    }),
+  }, ProjectlessFrame))
   const controller = new ProjectlessController(ctx.connection.rpc, async (sessionId, cwd, signal) => {
     await sessionReady(ctx.sessions, sessionId, cwd, signal)
     // A later user navigation owns the main view, even if Host creation finished afterward.
@@ -73,7 +68,6 @@ export function apply(ctx: Context): void {
         if (initialized === 'blocked') throw new Error('The destination draft is busy; retry opening it')
       }
       ctx.uiWorkspace.openSession(sessionId)
-      await presentation?.sync()
       signal.throwIfAborted()
     })
   })

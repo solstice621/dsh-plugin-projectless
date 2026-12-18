@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-projectless",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "Start a DeepSeek Harness chat without selecting a project folder",
   "type": "module",
   "license": "MIT",

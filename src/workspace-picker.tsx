@@ -10,6 +10,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import { TextSearchIndex } from '@deepseek-ai/dsh-util-text-search'
 import type { ActionState } from './controller.ts'
+import { projectlessSession } from './presentation.ts'
 import { ADD, NONE, menuAction, workspaceChoices } from './menu-model.ts'
 
 type Locale = PropsLocale<'projectless-chat'>
@@ -46,8 +47,7 @@ export function ProjectlessWorkspacePicker(props: PickerProps) {
   React.useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
   React.useEffect(() => { if (!browser) setBrowsing(false) }, [browser])
   const busy = picking || browsing || creating
-  const noneSelected = current !== undefined && current.origin !== 'subagent' && !!current.cwd
-    && snapshot.phase === 'ready' && !snapshot.items.some(item => item.sessionIds.includes(current.id))
+  const noneSelected = projectlessSession(current, snapshot) !== undefined
   const defaultName = props.defaultWorkspaceName()
   const choices = React.useMemo(() => workspaceChoices(snapshot.items, title => workspaceDisplayTitle(title, defaultName)),
     [snapshot.items, defaultName])
