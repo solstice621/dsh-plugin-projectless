@@ -6,16 +6,16 @@
 
 ## 安装与版本
 
-插件 **0.3.1** 适用于 DSH `>=0.3.0-rc.2 <0.4.0-0`。已在 **0.3.0-rc.2** 和 **0.3.0-rc.4** 的 Web 环境验证。仍使用 DSH 0.2.x 的用户请保留兼容的插件 **0.2.4**。
+插件 **0.3.2** 适用于 DSH `>=0.3.0-rc.2 <0.4.0-0`。已在 **0.3.0-rc.2** 和 **0.3.0-rc.4** 的 Web 环境验证。仍使用 DSH 0.2.x 的用户请保留兼容的插件 **0.2.4**。
 
 1. 从 [GitHub Releases](https://github.com/solstice621/dsh-plugin-projectless/releases) 选择匹配版本的安装包，或按下方步骤自行构建。
-2. 打开 Harness 的 **插件 → 添加插件 → 安装第三方插件**，填入 `dsh-plugin-projectless-0.3.1.tgz` 的绝对路径，安装后启用。
+2. 打开 Harness 的 **插件 → 添加插件 → 安装第三方插件**，填入 `dsh-plugin-projectless-0.3.2.tgz` 的绝对路径，安装后启用。
 3. 在新会话里点击当前项目名称或 **选择工作区**，再选择 **不在项目中工作**。切回项目时，在同一菜单中选择已有工作区或点击 **添加工作区…**。目录选择沿用 Harness 提供的系统选择器或网页目录浏览器。
 
 Web 用户也可以用命令行安装，然后启动对应的 profile。
 
 ```sh
-dsh plugin --profile web add /absolute/path/dsh-plugin-projectless-0.3.1.tgz
+dsh plugin --profile web add /absolute/path/dsh-plugin-projectless-0.3.2.tgz
 dsh web
 ```
 

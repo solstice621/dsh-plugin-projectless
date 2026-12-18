@@ -166,8 +166,11 @@ async function stopHarness() {
   await exited.finally(() => clearTimeout(force))
 }
 
-async function newPage(url, firstUse = false) {
+async function newPage(url, firstUse = false, savedWidth) {
   const context = await browser.newContext({ locale: 'zh-CN', viewport: { width: 1440, height: 960 } })
+  if (savedWidth !== undefined) {
+    await context.addInitScript(width => localStorage.setItem('dsh.conversation.contentWidth', String(width)), savedWidth)
+  }
   await context.route('**/*', route => {
     const target = new URL(route.request().url())
     if (target.hostname === '127.0.0.1' || target.protocol === 'data:' || target.protocol === 'blob:') return route.continue()
@@ -201,6 +204,44 @@ async function newPage(url, firstUse = false) {
   }
   assert.equal(await next.getByRole('button', { name: '自由聊天', exact: true }).count(), 0)
   return context
+}
+
+// Compare against the running host rather than hardcoding its breakpoints or sidebar width.
+async function measureBlankLayout() {
+  const initial = page.viewportSize()
+  const sizes = []
+  for (const width of [1720, 1280, 920, 620, initial.width]) {
+    await page.setViewportSize({ ...initial, width })
+    sizes.push(await page.evaluate(async () => {
+      await document.fonts.ready
+      // The sidebar and column observers settle in separate layout passes on a resize.
+      let lastWidth
+      let stable = 0
+      const body = document.querySelector('[data-conversation-content]')
+      for (let frame = 0; frame < 90 && stable < 5; frame++) {
+        await new Promise(resolve => requestAnimationFrame(resolve))
+        const current = body.offsetWidth
+        stable = current === lastWidth && !body.closest('[data-animating]') ? stable + 1 : 0
+        lastWidth = current
+      }
+      if (stable < 5) throw new Error('Conversation did not finish resizing')
+      const card = document.querySelector('[data-composer-card]').getBoundingClientRect()
+      const picker = document.querySelector('[aria-label="选择工作区"][aria-haspopup="menu"]').getBoundingClientRect()
+      const title = [...document.querySelectorAll('span')].find(el => el.textContent === '探索未至之境').getBoundingClientRect()
+      return { width: card.width, height: card.height, x: card.x, y: card.y, pickerX: picker.x, pickerY: picker.y, titleY: title.y }
+    }))
+  }
+  return sizes
+}
+
+async function checkLayout(reference, label) {
+  const actual = await measureBlankLayout()
+  console.log(label, actual.map(size => size.width + '×' + size.height).join(', '))
+  for (const [i, size] of actual.entries()) {
+    for (const key of Object.keys(size)) {
+      assert.ok(Math.abs(size[key] - reference[i][key]) <= 1, label + ': ' + key + ' differs from the native blank page ' + JSON.stringify({ expected: reference[i], actual: size }))
+    }
+  }
 }
 
 async function checkWorkspacePicker() {
@@ -301,6 +342,7 @@ try {
   await page.locator('[data-composer-input][contenteditable="true"]').waitFor({ timeout: 20_000 })
   const workspaceBefore = await readFile(workspaceFile, 'utf8')
   await checkWorkspacePicker()
+  const adaptiveLayout = await measureBlankLayout()
   await page.screenshot({ path: join(results, 'startup.png'), fullPage: true })
   console.log('Checking the original Workspace menu, draft transfer, re-selection, and switching back…')
   const draft = 'unsent projectless draft'
@@ -338,6 +380,7 @@ try {
   await page.unroute('**/api/projectless-chat/create', holdCreation)
   const scratchEditor = page.locator('[data-conversation-session="' + scratch.chat.sessionId + '"] [data-composer-input][contenteditable="true"]')
   assert.equal(await scratchEditor.innerText(), draft, 'The text draft must arrive in the new no-workspace Session')
+  await checkLayout(adaptiveLayout, 'Adaptive width')
   await page.screenshot({ path: join(results, 'no-workspace-blank.png'), fullPage: true })
   const requestCount = browserRequests.filter(path => path === '/api/projectless-chat/create').length
   await page.getByRole('button', { name: '选择工作区', exact: true }).click()
@@ -353,6 +396,8 @@ try {
   const first = await noWorkspace()
   requestCwds.set(first.chat.cwd, false)
   await prompt(first.chat.sessionId, 'projectless-smoke-one', 'Projectless reply one')
+  const sentCard = await page.locator('[data-composer-card]').boundingBox()
+  assert.ok(Math.abs(sentCard.width - adaptiveLayout.at(-1).width) <= 1, 'Sending the first message must retain the composer width')
   const replay = await page.evaluate(async original => {
     const response = await fetch('/api/projectless-chat/create', { method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ ...original, rpcId: crypto.randomUUID() }) })
@@ -382,7 +427,7 @@ try {
   await stopHarness()
   console.log('Restarting Harness and checking cold restoration plus a relative file write…')
   const restarted = await startHarness(overlay)
-  const restoredContext = await newPage(restarted)
+  const restoredContext = await newPage(restarted, false, 980)
   // A fresh browser starts with the ungrouped history section collapsed.
   await page.getByText('未分组', { exact: true }).click()
   await page.getByText('projectless-smoke-two', { exact: true }).first().click()
@@ -412,6 +457,7 @@ try {
   await directoryDialog.waitFor({ state: 'hidden' })
   await page.getByRole('button', { name: '选择工作区', exact: true }).filter({ hasText: 'extra-project' }).waitFor()
   assert.ok((await readFile(workspaceFile, 'utf8')).includes(extraProject), 'Add workspace must still register the chosen project')
+  const savedLayout = await measureBlankLayout()
   assert.deepEqual(browserErrors, [])
   console.log('Checking the plugin settings and sidebar shortcut…')
   const shortcut = page.getByRole('button', { name: '新建无项目会话', exact: true })
@@ -444,6 +490,7 @@ try {
   await save.click()
   await shortcut.waitFor()
   const third = await noWorkspace('shortcut', flat)
+  await checkLayout(savedLayout, 'Saved width')
   assert.match(third.chat.cwd.slice(flat.length), /^\/笔记-[^/]+$/u)
   assert.equal(await page.locator('[data-composer-input][contenteditable="true"]').innerText(), '')
   await page.screenshot({ path: join(results, 'shortcut.png'), fullPage: true })
@@ -509,7 +556,8 @@ try {
       'saved Session cwd', 'browser reload', 'Host restart and cold Session restoration', 'relative file write in restored cwd',
       'allocated cwd in model context', 'no duplicate button beside the workspace picker', 'native staged plugin settings',
       'live root, prefix and flat layout', 'opt-in shortcut creates fresh chats', 'unchanged native new session',
-      'saved settings after restart', 'reset to default layout', 'empty workspace list and no selected session'],
+      'saved settings after restart', 'reset to default layout', 'empty workspace list and no selected session',
+      'native blank layout on resize', 'native blank layout with saved width'],
     chats: [first.chat, second.chat].map(chat => ({ ...chat, cwd: sanitize(chat.cwd),
       workDirectory: sanitize(chat.workDirectory), outputDirectory: sanitize(chat.outputDirectory) })),
     modelRequests, toolRequests, browserErrors, blockedBrowserRequests,
