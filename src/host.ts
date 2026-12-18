@@ -1,5 +1,5 @@
 /** Cordis Host plugin: create an ungrouped Session with an automatically allocated cwd. */
-import type { Context } from '@deepseek-ai/cordis'
+import type { Context, Volatile } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
 import type {} from '@deepseek-ai/dsh-api-session-controller'
 import type {} from '@deepseek-ai/dsh-client-connection'
@@ -8,8 +8,9 @@ import type { ConnectionFetchRoute, ConnectionRpcHandler, ConnectionRpcResult } 
 import type { PeerScope } from '@deepseek-ai/dsh-typert-protocol'
 import type { SessionCreateRequest, SessionCreateValue } from '@deepseek-ai/dsh-api-session-controller/types'
 import { homedir } from 'node:os'
-import { isAbsolute, join } from 'node:path'
-import { createChatDirectory, type ChatDirectory } from './directories.ts'
+import { join } from 'node:path'
+import { DEFAULT_PREFIX, PREFIX_PATTERN, type ChatOptions } from './options.ts'
+import { createChatDirectory, ROOT_PATTERN, type ChatDirectory, type DirectoryLayout } from './directories.ts'
 import { CHANNEL, ENDPOINT, parseCreateRequest, type CreateRequestId, type ProjectlessChat } from './protocol.ts'
 
 /** Plugin display name. */
@@ -17,17 +18,28 @@ export const name = 'projectless-chat'
 /** Services supplied by the Desktop/Web composition. */
 export const inject = ['connection', 'sessionController']
 
-/** Operator configuration; does not change Session permissions or model settings. */
-export interface Config {
-  readonly workspaceRoot: string
-  readonly maxCachedRequests: number
-}
+/** Cordis updates the live references after a settings save. Keep them attached. */
+export type Config = ChatOptions & { maxCachedRequests: number }
+type LiveConfig = { [K in keyof ChatOptions]: Volatile<ChatOptions[K]> } & { maxCachedRequests: number }
 
-/** Validate configurable directory and bounded transport-retry retention. */
-export const Config: Schema<Config> = Schema.object({
-  workspaceRoot: Schema.string().default(join(homedir(), 'Documents', 'DeepSeek Harness', 'Chats')),
-  maxCachedRequests: Schema.number().min(1).max(4096).default(128),
+export const Config: Schema<Partial<Config>, LiveConfig> = Schema.object({
+  workspaceRoot: Schema.string().pattern(ROOT_PATTERN).default(join(homedir(), 'Documents', 'DeepSeek Harness', 'Chats')).volatile(),
+  dateFolders: Schema.boolean().default(true).volatile(),
+  namePrefix: Schema.string().pattern(PREFIX_PATTERN).default(DEFAULT_PREFIX).volatile(),
+  showSidebarShortcut: Schema.boolean().default(false).volatile(),
+  maxCachedRequests: Schema.number().min(1).max(4096).step(1).default(128),
 })
+
+type HandlerOptions = Pick<Config, 'workspaceRoot' | 'maxCachedRequests'> & DirectoryLayout
+
+export function liveOptions(input: LiveConfig): HandlerOptions {
+  return {
+    get workspaceRoot() { return input.workspaceRoot.get() },
+    get dateFolders() { return input.dateFolders.get() },
+    get namePrefix() { return input.namePrefix.get() },
+    maxCachedRequests: input.maxCachedRequests,
+  }
+}
 
 interface CachedCreation {
   readonly promise: Promise<ProjectlessChat>
@@ -46,12 +58,12 @@ export type CreateSession = (request: SessionCreateRequest) => Promise<SessionCr
  * @returns the new Session and its directories.
  */
 export async function createProjectlessChat(
-  workspaceRoot: string, createSession: CreateSession, signal: AbortSignal,
+  workspaceRoot: string, createSession: CreateSession, signal: AbortSignal, layout: DirectoryLayout = {},
 ): Promise<ProjectlessChat> {
   signal.throwIfAborted()
   let directory: ChatDirectory
   try {
-    directory = await createChatDirectory(workspaceRoot)
+    directory = await createChatDirectory(workspaceRoot, new Date(), layout)
   } catch (cause) {
     throw new ProjectlessError('projectless/directory', messageOf(cause), { workspaceRoot }, cause)
   }
@@ -72,7 +84,7 @@ export async function createProjectlessChat(
  * @param lifetime - owning plugin's cancellation signal.
  * @returns a handler and an asynchronous teardown that drains outstanding creations.
  */
-export function createHandler(config: Config, createSession: CreateSession, lifetime: AbortController): {
+export function createHandler(config: HandlerOptions, createSession: CreateSession, lifetime: AbortController): {
   readonly handle: ConnectionRpcHandler
   readonly dispose: () => Promise<void>
 } {
@@ -93,7 +105,7 @@ export function createHandler(config: Config, createSession: CreateSession, life
         }
         if (cache.size >= config.maxCachedRequests) return failure('projectless/busy', 'Chat creation is busy; try again')
         const combined = AbortSignal.any([signal, lifetime.signal])
-        const promise = createProjectlessChat(config.workspaceRoot, createSession, combined)
+        const promise = createProjectlessChat(config.workspaceRoot, createSession, combined, config)
         item = { promise, settled: false }
         cache.set(requestId, item)
         const retained = item
@@ -149,9 +161,8 @@ export function createFetchRoute(handle: ConnectionRpcHandler, owner: PeerScope)
  * @param ctx - Harness Host context.
  * @param config - validated plugin options.
  */
-export function apply(ctx: Context, config: Config): void {
-  const resolved = Config(config)
-  if (!isAbsolute(resolved.workspaceRoot)) throw new Error('projectless: workspaceRoot must be an absolute path')
+export function apply(ctx: Context, config: LiveConfig): void {
+  const resolved = liveOptions(config)
   if (!Number.isSafeInteger(resolved.maxCachedRequests)) throw new Error('projectless: maxCachedRequests must be an integer')
   const operations = createHandler(resolved, request => ctx.sessionController.create(request), new AbortController())
   ctx.effect(() => operations.dispose, 'projectless: outstanding creations')

@@ -116,3 +116,18 @@ test('retrying asynchronous navigation failure reopens the saved Session without
   assert.equal(controller.getSnapshot().phase, 'idle')
   controller.dispose()
 })
+
+test('dismissing a lost response prevents a different launcher from resuming the stale request', async () => {
+  const payloads: unknown[] = []
+  const controller = new ProjectlessController({ call: async (_channel, _endpoint, payload) => {
+    payloads.push(payload)
+    if (payloads.length === 1) throw new Error('lost reply')
+    return success()
+  } }, () => {})
+  await controller.start()
+  controller.dismiss()
+  assert.equal(controller.getSnapshot().phase, 'idle')
+  await controller.start()
+  assert.notDeepEqual(payloads[1], payloads[0])
+  controller.dispose()
+})

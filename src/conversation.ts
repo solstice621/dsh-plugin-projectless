@@ -1,8 +1,8 @@
 /** Reuse the native Conversation composer while displaying the no-workspace selection. */
 import { createElement as h, useMemo, useRef, useState } from 'react'
-import { FISH_LOGO_PATH, FISH_LOGO_VIEWBOX, IconChevronDownOutlineRegular, IconFolderCloseRegular } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { ConversationViewsProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
-import type { PropsLocale, PropsRenderFactories, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import { FISH_LOGO_PATH, FISH_LOGO_VIEWBOX, IconChevronDownOutlineRegular, IconFolderCloseRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { ConversationViewsProps, WorkspaceSelectedHandler } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type { PropsLocale, PropsRenderFactories, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 
 /** Optional-Session renderer with the plugin's localized no-workspace label. */
@@ -15,15 +15,15 @@ export type ProjectlessConversationProps = PropsRuntime<'main.conversation'> & P
  */
 export function ProjectlessConversationPanel(props: ProjectlessConversationProps) {
   const t = props.t
-  const Views = useMemo(() => (viewProps: ConversationViewsProps) => h(ProjectlessHero, { ...viewProps, noneLabel: t('none') }), [t])
+  const Views = useMemo(() => (viewProps: ConversationViewsProps) => h(ProjectlessHero, { ...viewProps, noneLabel: t('none'), openWorkspace: props.openWorkspace }), [t, props.openWorkspace])
   return h('div', {
     'data-projectless-conversation': '',
     style: { position: 'relative', display: 'flex', flexDirection: 'column', height: '100%',
       minWidth: 0, minHeight: 0, overflow: 'hidden', background: 'var(--dsw-alias-bg-base)' },
-  }, props.renderFactorySlot('conversation.content', { variant: 'main', phase: 'hero', hero: false }, { slots: { views: Views } }))
+  }, props.renderFactorySlot('conversation.content', { variant: 'main', phase: 'hero', hero: false, onWorkspaceSelected: props.openWorkspace }, { slots: { views: Views } }))
 }
 
-function ProjectlessHero(props: ConversationViewsProps & { readonly noneLabel: string }) {
+function ProjectlessHero(props: ConversationViewsProps & { readonly noneLabel: string; openWorkspace: WorkspaceSelectedHandler }) {
   const [open, setOpen] = useState(false)
   const [error, setError] = useState<string>()
   const anchorRef = useRef<HTMLButtonElement>(null)
@@ -55,7 +55,7 @@ function ProjectlessHero(props: ConversationViewsProps & { readonly noneLabel: s
         onPick: workspaceId => {
           setOpen(false)
           setError(undefined)
-          void props.selectWorkspace(workspaceId).catch(reason => { setError(reason instanceof Error ? reason.message : String(reason)) })
+          void props.openWorkspace(workspaceId, props.moveDraft).catch(reason => { setError(reason instanceof Error ? reason.message : String(reason)) })
         } }),
       props.renderSlot('conversation.hero.agentPreset', {}),
       h('div', { className: 'dsh-projectless-options' }, props.renderSlot('conversation.hero.options', {}))),

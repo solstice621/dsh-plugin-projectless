@@ -60,6 +60,14 @@ export class ProjectlessController {
     return operation
   }
 
+  /** After an explicit dismissal, the next gesture is a new intent, never a stale retry. */
+  dismiss(): void {
+    if (this.state.phase !== 'error') return
+    this.requestId = undefined
+    this.created = undefined
+    this.publish({ phase: 'idle' })
+  }
+
   /** Cancel navigation and release observers when the plugin unloads. */
   dispose(): void {
     this.disposed = true

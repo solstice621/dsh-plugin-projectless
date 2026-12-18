@@ -3,8 +3,9 @@ import assert from 'node:assert/strict'
 import { afterEach, test } from 'node:test'
 import { access, lstat, mkdir, mkdtemp, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { createChatDirectory } from '../src/directories.ts'
+import { basename, dirname, join } from 'node:path'
+import { WINDOWS_ROOT } from '../src/options.ts'
+import { createChatDirectory, resolveRoot } from '../src/directories.ts'
 
 const fixtures: string[] = []
 afterEach(async () => {
@@ -61,4 +62,45 @@ test('an invalid root does not fall back to the invoking directory', async () =>
   await writeFile(blocked, 'existing content')
   await assert.rejects(createChatDirectory(blocked))
   await access(blocked)
+})
+
+test('flat and dated layouts keep an empty prefix inside the intended parent', async () => {
+  const root = join(await fixture(), 'Chats')
+  const now = new Date(2026, 0, 2, 12)
+  for (const dateFolders of [false, true]) {
+    for (const namePrefix of ['', '.', '笔记-', 'dev project_']) {
+      const chat = await createChatDirectory(root, now, { dateFolders, namePrefix })
+      const parent = dateFolders ? join(root, '2026-01-02') : root
+      assert.equal(dirname(chat.cwd), await realpath(parent))
+      assert.ok(basename(chat.cwd).startsWith(namePrefix))
+      assert.ok(basename(chat.cwd).length > namePrefix.length)
+      assert.deepEqual((await readdir(chat.cwd)).sort(), ['outputs', 'work'])
+    }
+  }
+})
+
+test('home shorthand is expanded only on the Host, without treating relative paths as home paths', () => {
+  const home = join(tmpdir(), 'home')
+  assert.equal(resolveRoot('~/my chats', home), join(home, 'my chats'))
+  assert.equal(resolveRoot(home), home)
+  for (const invalid of ['', '~alice/Chats', 'Chats', '../tmp', '~/bad\0path']) {
+    assert.throws(() => resolveRoot(invalid, home), /absolute path/)
+  }
+})
+
+test('reject invalid filename prefixes before creating anything, even in flat mode', async () => {
+  const root = await fixture()
+  for (const namePrefix of ['../outside', 'a..b', '..', 'sub/chat', 'sub\\chat', 'C:', 'a\0', '*', 'a\n', '?']) {
+    await assert.rejects(createChatDirectory(join(root, 'Chats'), new Date(), { dateFolders: false, namePrefix }), /namePrefix/)
+  }
+  assert.deepEqual(await readdir(root), [])
+})
+
+test('Windows roots include drive and UNC paths and reject drive-relative paths', () => {
+  for (const path of ['C:\\Users\\alice\\Chats', 'D:/聊天', '\\\\host\\share\\Chats', '~/Chats', '~\\Chats']) {
+    assert.ok(WINDOWS_ROOT.test(path), path)
+  }
+  for (const path of ['C:Chats', 'C:', 'Chats', '..\\Chats', '\\\\server', '~other\\Chats']) {
+    assert.ok(!WINDOWS_ROOT.test(path), path)
+  }
 })

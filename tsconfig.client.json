@@ -1,5 +1,5 @@
 {
   "extends": "./tsconfig.base.json",
-  "compilerOptions": { "outDir": "lib/types/client", "lib": ["ES2022", "DOM"] },
+  "compilerOptions": { "outDir": "lib/types/client", "lib": ["ES2022", "DOM"], "jsx": "react" },
   "include": ["src/client.ts"]
 }

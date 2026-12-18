@@ -4,13 +4,13 @@ import { Context } from '@deepseek-ai/cordis'
 import { HostConnectionService } from '@deepseek-ai/dsh-client-connection'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import { afterEach, test } from 'node:test'
-import { access, mkdtemp, readdir, rm } from 'node:fs/promises'
+import { access, mkdtemp, readdir, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import type { PeerId, PeerScope, Principal } from '@deepseek-ai/dsh-typert-protocol'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { SessionCreateValue } from '@deepseek-ai/dsh-api-session-controller/types'
-import { createFetchRoute, createHandler, createProjectlessChat, type CreateSession } from '../src/host.ts'
+import { Config, liveOptions, createFetchRoute, createHandler, createProjectlessChat, type CreateSession } from '../src/host.ts'
 import { CHANNEL, ENDPOINT, parseChat } from '../src/protocol.ts'
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
@@ -234,4 +234,43 @@ test('unloading drains Session creation that has already begun, then refuses new
   assert.equal(result.ok, true)
   const refused = await operations.handle('create', { requestId: actionId() }, signal(), peer())
   assert.equal(refused.ok, false)
+})
+
+test('legacy root and cache settings keep the dated chat- layout with no shortcut by default', async () => {
+  const workspaceRoot = await fixture()
+  const input = Config({ workspaceRoot, maxCachedRequests: 8 })
+  const options = liveOptions(input)
+  assert.equal(options.workspaceRoot, workspaceRoot)
+  assert.equal(options.maxCachedRequests, 8)
+  assert.equal(options.dateFolders, true)
+  assert.equal(options.namePrefix, 'chat-')
+  assert.equal(input.showSidebarShortcut.get(), false)
+  assert.equal(Config({ namePrefix: '' }).namePrefix.get(), '')
+  assert.throws(() => Config({ namePrefix: '../' }))
+  assert.throws(() => Config({ workspaceRoot: 'relative' }))
+})
+
+test('live changes affect new requests while replay keeps the original allocation', async () => {
+  const initial = await fixture()
+  const next = await fixture()
+  let current = Config({ workspaceRoot: initial })
+  const options = liveOptions({
+    ...current,
+    workspaceRoot: { get: () => current.workspaceRoot.get() },
+    namePrefix: { get: () => current.namePrefix.get() },
+    dateFolders: { get: () => current.dateFolders.get() },
+  })
+  const operations = createHandler(options, async () => sessionValue(actionId()), new AbortController())
+  const owner = peer()
+  const first = { requestId: actionId() }
+  const pending = operations.handle('create', first, signal(), owner)
+  current = Config({ workspaceRoot: next, dateFolders: false, namePrefix: 'note-' })
+  const original = await pending
+  assert.ok(original.ok)
+  assert.ok(parseChat(original.value).cwd.startsWith(await realpath(initial) + sep))
+  assert.deepEqual(await operations.handle('create', first, signal(), owner), original)
+  const second = await operations.handle('create', { requestId: actionId() }, signal(), owner)
+  assert.ok(second.ok)
+  assert.ok(parseChat(second.value).cwd.startsWith(join(await realpath(next), 'note-')))
+  await operations.dispose()
 })

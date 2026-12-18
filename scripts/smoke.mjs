@@ -10,6 +10,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { zstdDecompressSync } from 'node:zlib'
 import { chromium } from 'playwright-core'
+import { evaluatePluginCompatibility } from '@deepseek-ai/dsh-app-boot'
 
 const project = dirname(dirname(fileURLToPath(import.meta.url)))
 const cli = process.env.DSH_SMOKE_BIN
@@ -17,7 +18,6 @@ const cli = process.env.DSH_SMOKE_BIN
 const chrome = process.env.DSH_SMOKE_CHROME
   ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 const pkg = JSON.parse(await readFile(join(project, 'package.json'), 'utf8'))
-const targetHarnessVersion = pkg.devDependencies['@deepseek-ai/dsh-api-session-controller']
 const artifactFilename = pkg.name + '-' + pkg.version + '.tgz'
 const tarball = join(project, artifactFilename)
 for (const path of [cli, chrome, tarball]) assert.ok(existsSync(path), 'Missing smoke prerequisite: ' + path)
@@ -27,13 +27,9 @@ const fixture = await realpath(await mkdtemp(join(tmpdir(), 'dsh-projectless-int
 const home = join(fixture, 'home')
 const documents = join(fixture, 'Documents')
 const chats = join(fixture, 'Chats')
-const results = join(project, 'test-results')
+let results = join(project, 'test-results')
 await mkdir(documents, { recursive: true })
 await mkdir(results, { recursive: true })
-for (const name of ['smoke.json', 'failure.txt', 'failure-ui.txt', 'failure.png']) {
-  await rm(join(results, name), { force: true })
-}
-
 // Keep the actual OS home intact, and give the child only synthetic model credentials.
 const env = Object.fromEntries(['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'TMPDIR', 'LANG', 'TZ']
   .flatMap(key => process.env[key] === undefined ? [] : [[key, process.env[key]]]))
@@ -196,26 +192,32 @@ async function newPage(url, firstUse = false) {
   }))
   await next.goto(url, { waitUntil: 'domcontentloaded' })
   page = next
+  next.setDefaultTimeout(9000)
   await next.getByRole('button', { name: '选择工作区', exact: true }).waitFor({ timeout: 30_000 })
   // Fresh browser contexts must acknowledge Harness's own first-use preview notice.
-  if (firstUse) await next.getByRole('button', { name: '继续', exact: true }).click({ timeout: 20_000 })
+  if (firstUse) {
+    await next.getByRole('button', { name: '继续', exact: true }).click({ timeout: 20_000 })
+    await next.getByRole('dialog').waitFor({ state: 'hidden' })
+  }
   assert.equal(await next.getByRole('button', { name: '自由聊天', exact: true }).count(), 0)
   return context
 }
 
-async function noWorkspace(retry = false) {
+async function noWorkspace(via = 'menu', root = chats) {
   const registryBefore = await readFile(join(home, 'storages', 'workspace.json'), 'utf8')
   const refreshesBefore = browserRequests.filter(path => path === '/api/session/list').length
-  if (!retry) await page.getByRole('button', { name: '选择工作区', exact: true }).click()
+  if (via === 'menu') await page.getByRole('button', { name: '选择工作区', exact: true }).click()
   const [response] = await Promise.all([
     page.waitForResponse(response => new URL(response.url()).pathname === '/api/projectless-chat/create', { timeout: 20_000 }),
-    (retry ? page.getByRole('button', { name: '重试', exact: true }) : page.getByRole('menuitem', { name: '不在项目中工作', exact: true })).click({ timeout: 20_000 }),
+    page.getByRole(via === 'menu' ? 'menuitem' : 'button', { name: {
+      menu: '不在项目中工作', direct: '不在项目中工作', retry: '重试', shortcut: '新建无项目会话',
+    }[via], exact: true }).click({ timeout: 20_000 }),
   ])
   assert.equal(response.status(), 200)
   const envelope = await response.json()
   assert.equal(envelope.result.ok, true, JSON.stringify(envelope.result))
   const chat = envelope.result.value
-  assert.ok(chat.cwd.startsWith(chats + '/'))
+  assert.ok(chat.cwd.startsWith(root + '/'), sanitize(chat.cwd))
   assert.ok(existsSync(chat.workDirectory) && existsSync(chat.outputDirectory))
   await page.locator('[data-conversation-session="' + chat.sessionId + '"] [data-composer-input][contenteditable="true"]').waitFor({ timeout: 20_000 })
   assert.equal(await page.getByRole('dialog').count(), 0, 'No workspace must open without a folder picker')
@@ -223,6 +225,15 @@ async function noWorkspace(retry = false) {
   assert.equal(await readFile(join(home, 'storages', 'workspace.json'), 'utf8'), registryBefore, 'Choosing No workspace must leave the complete Workspace registry unchanged')
   assert.equal(browserRequests.filter(path => path === '/api/session/list').length, refreshesBefore, 'Normal selection must use the live announcement instead of reloading all session history')
   return { chat, request: response.request().postDataJSON() }
+}
+
+async function chooseDirectory(dialog, path) {
+  await dialog.getByRole('button', { name: '编辑路径', exact: true }).click()
+  const editor = dialog.getByRole('textbox', { name: '编辑路径', exact: true })
+  await editor.fill(path)
+  await editor.press('Enter')
+  await dialog.getByRole('button', { name: path.split('/').at(-1), exact: true }).first().waitFor()
+  await dialog.getByRole('button', { name: '打开', exact: true }).click()
 }
 
 async function prompt(sessionId, text, reply) {
@@ -249,7 +260,6 @@ try {
   const overlay = join(fixture, 'smoke.patch.yml')
   await writeFile(overlay, [
     '- id: workspace-controller', '  config:', '    documentsDirectory: ' + JSON.stringify(documents),
-    '- id: projectless-chat', '  config:', '    workspaceRoot: ' + JSON.stringify(chats),
     '- id: locale', '  config:', '    preference: zh',
     '- id: llm-deepseek', '  config:', '    baseURL: ' + JSON.stringify(baseURL),
     '    thinking: disabled', '    reasoningEffort: off', '    maxTokens: 512',
@@ -259,7 +269,12 @@ try {
   ].join('\n') + '\n')
   console.log('Preparing a disposable Harness Web profile and installing the tarball…')
   const harnessVersion = (await runCli(['--version'])).trim()
-  assert.equal(harnessVersion, targetHarnessVersion, 'This smoke fixture targets the plugin development API version')
+  assert.equal(evaluatePluginCompatibility(pkg, {}, harnessVersion), undefined, 'Unsupported DSH version')
+  results = join(results, harnessVersion)
+  await mkdir(results, { recursive: true })
+  for (const name of ['smoke.json', 'failure.txt', 'failure-ui.txt', 'failure.png']) {
+    await rm(join(results, name), { force: true })
+  }
   await runCli(['--profile', 'projectless-smoke', '--from-default-profile', 'web', '--dump-config'])
   // Local tarball identities are cached by pnpm; use a fresh spec after rebuilding the same version.
   const snapshot = join(fixture, 'packed-plugin.tgz')
@@ -269,6 +284,9 @@ try {
     assert.equal(await readFile(join(home, 'profiles', 'projectless-smoke', 'node_modules', 'dsh-plugin-projectless', 'lib', entry), 'utf8'),
       await readFile(join(project, 'lib', entry), 'utf8'), 'The installed plugin must match the freshly built ' + entry)
   }
+  // Start from a real existing user override. Its settings must remain editable.
+  const userPatch = join(home, 'profiles', 'projectless-smoke', 'cordis.patch.yml')
+  await writeFile(userPatch, '\n- id: projectless-chat\n  config:\n    workspaceRoot: ' + JSON.stringify(chats) + '\n')
   const url = await startHarness(overlay)
   browser = await chromium.launch({ executablePath: chrome, headless: true })
   const context = await newPage(url, true)
@@ -303,7 +321,7 @@ try {
   const createEntered = Promise.withResolvers()
   const holdCreation = async route => { createEntered.resolve(); await createGate.promise; await route.continue() }
   await page.route('**/api/projectless-chat/create', holdCreation)
-  const openingScratch = noWorkspace(true)
+  const openingScratch = noWorkspace('retry')
   await createEntered.promise
   await page.getByRole('menu').waitFor({ state: 'hidden', timeout: 1000 })
   assert.equal(await page.locator('[data-projectless-workspace-chip]').count(), 0, 'Closing the menu must not pretend the pending creation succeeded')
@@ -324,7 +342,7 @@ try {
   await page.locator('[data-projectless-conversation]').waitFor({ state: 'hidden' })
   assert.equal(await page.locator('[data-composer-input][contenteditable="true"]').innerText(), draft, 'Native Workspace switching must preserve the text draft')
   console.log('Checking distinct directories, RPC replay, and ordinary chat…')
-  const first = await noWorkspace()
+  const first = await noWorkspace('direct')
   requestCwds.set(first.chat.cwd, false)
   await prompt(first.chat.sessionId, 'projectless-smoke-one', 'Projectless reply one')
   const replay = await page.evaluate(async original => {
@@ -382,15 +400,96 @@ try {
   await mkdir(extraProject)
   await page.getByRole('button', { name: '选择工作区', exact: true }).click()
   await page.getByRole('menuitem', { name: '添加工作区…', exact: true }).click()
-  await directoryDialog.getByRole('textbox', { name: '目录路径', exact: true }).fill(extraProject)
-  await directoryDialog.getByRole('button', { name: '前往', exact: true }).click()
-  await directoryDialog.locator('[data-projectless-directory-path="' + extraProject + '"]').waitFor()
-  await directoryDialog.getByRole('button', { name: '选择此目录', exact: true }).click()
+  await chooseDirectory(directoryDialog, extraProject)
   await directoryDialog.waitFor({ state: 'hidden' })
   await page.getByRole('button', { name: '选择工作区', exact: true }).filter({ hasText: 'extra-project' }).waitFor()
   assert.ok((await readFile(workspaceFile, 'utf8')).includes(extraProject), 'Add workspace must still register the chosen project')
   assert.deepEqual(browserErrors, [])
+  console.log('Checking the plugin settings and sidebar shortcut…')
+  const shortcut = page.getByRole('button', { name: '新建无项目会话', exact: true })
+  assert.equal(await shortcut.count(), 0)
+  await page.getByRole('button', { name: '插件', exact: true }).click()
+  await page.locator('[data-plugin-package="dsh-plugin-projectless"] button').first().click()
+  const form = page.locator('[data-plugin-detail="dsh-plugin-projectless"] [data-plugin-config]')
+  const root = form.getByRole('textbox', { name: '聊天保存位置' })
+  const prefix = form.getByRole('textbox', { name: '会话目录前缀' })
+  const date = form.getByRole('switch', { name: '按日期创建子目录' })
+  const sidebar = form.getByRole('switch', { name: /快捷按钮/ })
+  const save = form.getByRole('button', { name: '保存', exact: true })
+  assert.equal(await root.inputValue(), chats)
+  assert.equal(await prefix.inputValue(), 'chat-')
+  assert.equal(await date.isChecked(), true)
+  assert.equal(await sidebar.isChecked(), false)
+  const flat = join(fixture, 'flat')
+  await mkdir(flat)
+  await form.getByRole('button', { name: '选择目录', exact: true }).click()
+  await chooseDirectory(directoryDialog, flat)
+  await directoryDialog.waitFor({ state: 'hidden' })
+  assert.equal(await root.inputValue(), flat)
+  await prefix.fill('../bad')
+  assert.equal(await save.isEnabled(), false)
+  await prefix.fill('笔记-')
+  await date.click()
+  await sidebar.click()
+  assert.equal(await shortcut.count(), 0)
+  await page.screenshot({ path: join(results, 'settings.png'), fullPage: true })
+  await save.click()
+  await shortcut.waitFor()
+  const third = await noWorkspace('shortcut', flat)
+  assert.match(third.chat.cwd.slice(flat.length), /^\/笔记-[^/]+$/u)
+  assert.equal(await page.locator('[data-composer-input][contenteditable="true"]').innerText(), '')
+  await page.screenshot({ path: join(results, 'shortcut.png'), fullPage: true })
+  await page.locator('[data-composer-input][contenteditable="true"]').fill('leave this draft here')
+  const fourth = await noWorkspace('shortcut', flat)
+  assert.equal(await page.locator('[data-composer-input][contenteditable="true"]').innerText(), '')
+  assert.notEqual(fourth.chat.cwd, third.chat.cwd)
+  assert.ok(existsSync(join(second.chat.cwd, 'outputs', 'smoke.txt')))
+  await page.getByRole('button', { name: '新建会话', exact: true }).first().click()
+  await page.locator('[data-projectless-direct]').waitFor()
+  assert.deepEqual(browserErrors, [])
   await restoredContext.close()
+  await stopHarness()
+  console.log('Checking settings after restart, field resets and a completely empty workspace list…')
+  const freshContext = await newPage(await startHarness(overlay))
+  const savedShortcut = page.getByRole('button', { name: '新建无项目会话', exact: true })
+  await savedShortcut.waitFor()
+  await page.getByRole('button', { name: '插件', exact: true }).click()
+  await page.locator('[data-plugin-package="dsh-plugin-projectless"] button').first().click()
+  const settings = page.locator('[data-plugin-detail="dsh-plugin-projectless"] [data-plugin-config]')
+  assert.equal(await settings.getByRole('textbox', { name: '会话目录前缀' }).inputValue(), '笔记-')
+  assert.equal(await settings.getByRole('textbox', { name: '聊天保存位置' }).inputValue(), flat)
+  const resets = settings.getByRole('button', { name: '恢复默认', exact: true })
+  // Keep the temp root, reset the other three fields. No test writes to the real home.
+  assert.equal(await resets.count(), 4)
+  for (let i = 0; i < 3; i++) await resets.last().click()
+  assert.equal(await settings.getByRole('textbox', { name: '会话目录前缀' }).inputValue(), 'chat-')
+  assert.equal(await settings.getByRole('switch', { name: '按日期创建子目录' }).isChecked(), true)
+  await settings.getByRole('button', { name: '保存', exact: true }).click()
+  await savedShortcut.waitFor({ state: 'hidden' })
+  const newSession = page.getByRole('button', { name: '新建会话', exact: true }).first()
+  await newSession.click()
+  // Remove only the two disposable Workspace records, keeping their files and chats.
+  for (const title of ['extra-project', projectName]) {
+    const row = page.locator('[data-row-key^="workspace:"]').filter({ hasText: title })
+    await row.click({ button: 'right' })
+    await page.getByText('删除工作区', { exact: true }).click()
+    const confirm = page.getByRole('dialog', { name: '删除工作区' })
+    await confirm.getByRole('button', { name: '删除工作区', exact: true }).click()
+    await row.waitFor({ state: 'hidden' })
+  }
+  await newSession.click()
+  await page.locator('[data-projectless-direct]').waitFor()
+  await page.getByRole('button', { name: '选择工作区', exact: true }).click()
+  const emptyMenu = page.getByRole('menu')
+  await emptyMenu.getByRole('menuitem', { name: '不在项目中工作' }).waitFor()
+  assert.deepEqual(await emptyMenu.getByRole('menuitem').allTextContents(), ['添加工作区…', '不在项目中工作'])
+  await page.screenshot({ path: join(results, 'empty-workspaces.png'), fullPage: true })
+  await page.keyboard.press('Escape')
+  const fifth = await noWorkspace('direct', flat)
+  assert.match(fifth.chat.cwd.slice(flat.length), /^\/\d{4}-\d{2}-\d{2}\/chat-[^/]+$/u)
+  assert.deepEqual(browserErrors, [])
+  assert.deepEqual(browserConsoleErrors, [])
+  await freshContext.close()
   await writeFile(join(results, 'smoke.json'), JSON.stringify({
     harnessVersion, plugin: pkg.name + '@' + pkg.version, passed: true,
     artifact: { filename: artifactFilename, sha256: artifactSha256 },
@@ -400,13 +499,15 @@ try {
       'Add workspace browser dialog cancel and directory adoption', 'no folder picker for No workspace', 'distinct persistent cwd',
       'authenticated RPC replay', 'ordinary prompt and streaming response', 'unchanged Workspace registry',
       'saved Session cwd', 'browser reload', 'Host restart and cold Session restoration', 'relative file write in restored cwd',
-      'allocated cwd in model context'],
+      'allocated cwd in model context', 'one-click blank-chat choice', 'native staged plugin settings',
+      'live root, prefix and flat layout', 'opt-in shortcut creates fresh chats', 'unchanged native new session',
+      'saved settings after restart', 'reset to default layout', 'empty workspace list and no selected session'],
     chats: [first.chat, second.chat].map(chat => ({ ...chat, cwd: sanitize(chat.cwd),
       workDirectory: sanitize(chat.workDirectory), outputDirectory: sanitize(chat.outputDirectory) })),
     modelRequests, toolRequests, browserErrors, blockedBrowserRequests,
     model: 'local synthetic Messages/SSE fixture; no live model request',
   }, null, 2) + '\n')
-  console.log('Harness integration smoke passed. Sanitized evidence: test-results/smoke.json')
+  console.log('Harness integration smoke passed.', join(results, 'smoke.json'))
 } catch (error) {
   if (page && !page.isClosed()) await page.screenshot({ path: join(results, 'failure.png'), fullPage: true }).catch(() => {})
   if (page && !page.isClosed()) await writeFile(join(results, 'failure-ui.txt'), sanitize(await page.locator('body').innerText())).catch(() => {})

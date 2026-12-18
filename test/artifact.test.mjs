@@ -16,10 +16,10 @@ test('loading the browser script only registers a factory; materialization expor
   const plugin = rows[0].factory(name => {
     required += 1
     if (name === 'react') return React
-    assert.equal(name, '@deepseek-ai/dsh-client-ui-primitives')
+    assert.equal(name, '@deepseek-ai/dsh-client-ui-primitives/client')
     return {}
   })
   assert.ok(required >= 1)
   assert.equal(typeof plugin.apply, 'function')
-  assert.deepEqual(Array.from(plugin.inject), ['connection', 'slots', 'locale', 'sessions', 'workspaces', 'uiWorkspace', 'uiConversation', 'conversation'])
+  assert.deepEqual(Array.from(plugin.inject), ['connection', 'slots', 'locale', 'sessions', 'workspaces', 'uiWorkspace', 'uiConversation', 'conversation', 'configForms'])
 })

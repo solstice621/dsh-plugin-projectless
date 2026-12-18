@@ -11,9 +11,12 @@ import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { ProjectlessController } from './controller.ts'
 import { ProjectlessConversationPanel } from './conversation.ts'
 import { ProjectlessPresentation } from './presentation.ts'
-import { directoryChoice } from './directory-choice.ts'
+import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
+import type { ChatOptions } from './options.ts'
+import { createSettings, ProjectlessSettings } from './settings.tsx'
 import { sessionReady } from './session-ready.ts'
-import { ProjectlessWorkspacePicker, type PickerInjected } from './workspace-picker.ts'
+import { ProjectlessWorkspacePicker, SidebarShortcut, CreationFailure, type PickerInjected,
+  type ShortcutInjected } from './workspace-picker.tsx'
 import { NS, en, zh, type ProjectlessKey } from './locales.ts'
 
 declare module '@deepseek-ai/cordis' {
@@ -22,7 +25,7 @@ declare module '@deepseek-ai/cordis' {
     connection: ConnectionHandle
   }
 }
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     /** Workspace picker copy. */
     'projectless-chat': ProjectlessKey
@@ -36,7 +39,7 @@ declare module '@deepseek-ai/dsh-api-session-controller/client' {
 }
 
 /** Services supplied by the standard Desktop/Web composition. */
-export const inject = ['connection', 'slots', 'locale', 'sessions', 'workspaces', 'uiWorkspace', 'uiConversation', 'conversation']
+export const inject = ['connection', 'slots', 'locale', 'sessions', 'workspaces', 'uiWorkspace', 'uiConversation', 'conversation', 'configForms']
 
 /**
  * Extend the original Workspace picker and bind its no-workspace selection.
@@ -75,35 +78,53 @@ export function apply(ctx: Context): void {
     })
   })
   ctx.effect(() => () => { controller.dispose() }, 'projectless: pending selection')
-  const chooseNone = async (): Promise<boolean> => {
-    const selected = current()
-    const workspaces = ctx.workspaces.list.getSnapshot()
-    if (selected?.blank && selected.origin !== 'subagent' && selected.cwd
-      && workspaces.phase === 'ready' && !workspaces.items.some(workspace => workspace.sessionIds.includes(selected.id))) return true
-    if (controller.getSnapshot().phase !== 'busy') {
-      sourceId = selected?.id
-      const binding = sourceId === undefined ? undefined : ctx.sessions.binding(sourceId)
-      const input = binding === undefined ? undefined : ctx.conversation.input.for(binding.ctx).state.getSnapshot()
-      initialDraft = input?.phase === 'plain' || input?.phase === 'claimed' ? input.draft : undefined
-    }
-    await controller.start()
-    return controller.getSnapshot().phase === 'idle'
+  const start = (transferDraft: boolean) => {
+    if (controller.getSnapshot().phase !== 'idle') return
+    sourceId = current()?.id
+    const binding = transferDraft && sourceId !== undefined ? ctx.sessions.binding(sourceId) : undefined
+    const input = binding === undefined ? undefined : ctx.conversation.input.for(binding.ctx).state.getSnapshot()
+    initialDraft = input?.phase === 'plain' || input?.phase === 'claimed' ? input.draft : undefined
+    void controller.start()
   }
+  const browser = {
+    getSnapshot: () => ctx.slots.entries('conversation.hero.workspace.directoryFlow').length > 0,
+    subscribe: (listener: () => void) => ctx.slots.subscribe('conversation.hero.workspace.directoryFlow', listener),
+  }
+  const config = ctx.configForms.get<ChatOptions>(NS)
+  const settings = createSettings(config, browser)
+  ctx.effect(() => settings.dispose, 'projectless: settings')
+  ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
+    name: 'plugins.bundle.config', key: 'dsh-plugin-projectless', locale: NS, inject: () => settings.inject,
+  }, ProjectlessSettings))
+
   const actions: PickerInjected = {
-    chooseNone,
-    pickDirectory: () => {
-      // The same optional Desktop bridge used by Harness's native directory-flow plugin.
-      const desktop = (globalThis as typeof globalThis & { __DSH_DIRECTORY_PICKER__?: { pick: () => Promise<string | null> } }).__DSH_DIRECTORY_PICKER__
-      return directoryChoice({ desktop, probeBrowse: () => ctx.uiWorkspace.listDirectory(current()?.cwd),
-        pickNative: () => ctx.uiWorkspace.pickDirectory() })
-    },
+    start: () => start(true),
     createWorkspace: input => ctx.workspaces.create(input),
-    listDirectory: (path, signal) => ctx.uiWorkspace.listDirectory(path, signal),
-    createDirectory: (path, name) => ctx.uiWorkspace.createDirectory(path, name),
     defaultWorkspaceName: () => ctx.locale.bind('workspace')('workspace.defaultName'),
-    hooks: { projectlessAction: controller },
+    hooks: { projectlessAction: controller, browser },
   }
   ctx.slots.inject('conversation.hero.workspace', () => ctx.slots.register({
     name: 'conversation.hero.workspace', priority: -100, locale: NS, inject: () => actions,
   }, ProjectlessWorkspacePicker))
+
+  const shortcut: ShortcutInjected = {
+    start: () => start(false),
+    hooks: {
+      projectlessAction: controller,
+      shortcutEnabled: {
+        getSnapshot: () => config.getSnapshot().value?.showSidebarShortcut === true,
+        subscribe: listener => config.subscribe(listener),
+      },
+    },
+  }
+  ctx.slots.inject('sidebar.session.action', () => ctx.slots.register({
+    name: 'sidebar.session.action', id: NS, locale: NS, inject: () => shortcut,
+  }, SidebarShortcut))
+  ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+    name: 'shell.overlay', id: NS, locale: NS, inject: () => ({
+      hooks: { projectlessAction: controller },
+      start: () => { void controller.start() },
+      dismiss: () => controller.dismiss(),
+    }),
+  }, CreationFailure))
 }
